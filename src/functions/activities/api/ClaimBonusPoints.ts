@@ -1,7 +1,7 @@
 import type { Page } from 'patchright'
 import { Workers } from '../../Workers'
 import { URLs } from '../../../constants/urls'
-import { REWARDS_DASHBOARD_URL, readPointClaim } from '../../../util/PointClaim'
+import { REWARDS_DASHBOARD_URL, claimablePointsFromHtml, readPointClaim } from '../../../util/PointClaim'
 
 // Candidate server-action names that claim all available bonus points.
 // Microsoft renames these across bundle releases, so we try known aliases,
@@ -24,15 +24,12 @@ export class ClaimBonusPoints extends Workers {
      * Each claim is confirmed by the ready amount dropping to 0 or the balance rising.
      */
     public async claimBonusPoints() {
+        // Runs after the browsers are closed, so the dashboard is read over HTTP with the saved cookies
         const page = this.openPage()
-        if (!page) {
-            this.bot.logger.warn(this.bot.isMobile, 'CLAIM-BONUS-POINTS', 'No open page to read the dashboard from')
-            return
-        }
 
         let claimableBefore: number | null = null
         try {
-            claimableBefore = (await readPointClaim(page)).claimable
+            claimableBefore = await this.readClaimable(page)
         } catch (error) {
             this.bot.logger.warn(
                 this.bot.isMobile,
@@ -87,6 +84,15 @@ export class ClaimBonusPoints extends Workers {
             )
         }
 
+        if (!page) {
+            this.bot.logger.warn(
+                this.bot.isMobile,
+                'CLAIM-BONUS-POINTS',
+                'Claim not confirmed and no browser is open for the dashboard button'
+            )
+            return
+        }
+
         if (await this.claimReadyPointsViaDom(page)) {
             if (!(await this.confirmClaim(page, claimableBefore, oldBalance, 'dashboard button'))) {
                 this.bot.logger.warn(
@@ -104,13 +110,19 @@ export class ClaimBonusPoints extends Workers {
         return [current, this.bot.mainMobilePage, this.bot.mainDesktopPage].find(p => p && !p.isClosed()) ?? null
     }
 
-    private async confirmClaim(page: Page, claimableBefore: number | null, oldBalance: number, via: string) {
+    // Dashboard "Ready to claim" amount: HTTP with the session cookies first, then an open page
+    private async readClaimable(page: Page | null): Promise<number | null> {
+        const html = await this.bot.browser.func.getRewardsPageHtml(URLs.rewards.dashboard, '/dashboard')
+        if (html !== null) return claimablePointsFromHtml(html)
+        if (page) return (await readPointClaim(page)).claimable
+        throw new Error('Dashboard could not be fetched over HTTP and no browser is open')
+    }
+
+    private async confirmClaim(page: Page | null, claimableBefore: number | null, oldBalance: number, via: string) {
         for (let attempt = 1; attempt <= 3; attempt++) {
             await this.bot.utils.wait(2000 * attempt)
 
-            const claimableAfter = await readPointClaim(page)
-                .then(state => state.claimable)
-                .catch(() => null)
+            const claimableAfter = await this.readClaimable(page).catch(() => null)
             const newBalance = await this.bot.browser.func.getCurrentPoints().catch(() => oldBalance)
             const gained = newBalance - oldBalance
             const cleared = claimableBefore !== null && claimableBefore > 0 && claimableAfter === 0

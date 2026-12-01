@@ -8,6 +8,7 @@ import { fingerprintMatchesLocale } from '../util/Locale'
 import { formatBrowserProxyServer } from '../util/Proxy'
 import { resolveExitTimezone, timezoneOffsetMinutes } from '../util/ExitTimezone'
 import { seededRandom, withMathRandom } from '../util/SeededRandom'
+import Util from '../util/Utils'
 import { UserAgentManager } from './UserAgent'
 
 import type { Account } from '../interface/Account'
@@ -149,6 +150,7 @@ class Browser {
             const timezoneId = await resolveExitTimezone(browser, proxyKey)
             if (timezoneId) {
                 this.bot.userData.timezoneOffset = String(timezoneOffsetMinutes(timezoneId))
+                Util.accountTimeZone = timezoneId
             } else {
                 this.bot.logger.warn(
                     this.bot.isMobile,

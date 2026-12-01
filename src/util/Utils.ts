@@ -38,13 +38,24 @@ export default class Util {
         })
     }
 
-    getFormattedDate(ms = Date.now()): string {
-        const today = new Date(ms)
-        const month = String(today.getMonth() + 1).padStart(2, '0') // January is 0
-        const day = String(today.getDate()).padStart(2, '0')
-        const year = today.getFullYear()
+    /**
+     * Timezone the account browses from (set from the exit IP when the browser starts). Microsoft's
+     * day - and so the Daily Set key - follows it, not the server clock (GitHub runners are UTC).
+     */
+    static accountTimeZone: string | null = null
 
-        return `${month}/${day}/${year}`
+    // MM/DD/YYYY in the account's timezone (host timezone until one is known)
+    getFormattedDate(ms = Date.now()): string {
+        const timeZone = Util.accountTimeZone ?? undefined
+        const parts = new Intl.DateTimeFormat('en-US', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+        }).formatToParts(new Date(ms))
+        const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(p => p.type === type)?.value ?? ''
+
+        return `${part('month')}/${part('day')}/${part('year')}`
     }
 
     shuffleArray<T>(array: T[]): T[] {

@@ -11,16 +11,7 @@ const STREAK_PROTECTION_ACTION_NAMES = [
 
 export class EnsureStreakProtection extends Workers {
     public async ensureStreakProtection() {
-        const resolved = this.resolveActionId()
-        if (!resolved) {
-            this.bot.logger.warn(
-                this.bot.isMobile,
-                'ENABLE-STREAK-PROTECTION',
-                `Skipping: streak-protection action id not discovered in bundle (looked for [${STREAK_PROTECTION_ACTION_NAMES.join(', ')}] + any "*streak*protect*" key)`
-            )
-            return
-        }
-
+        // Check the state first: the toggle action is only needed (and only looked up) when protection is off
         const before = this.bot.reactSnapshot?.streakProtection ?? null
 
         if (before?.isProtectionOn) {
@@ -38,6 +29,16 @@ export class EnsureStreakProtection extends Workers {
                 this.bot.isMobile,
                 'ENABLE-STREAK-PROTECTION',
                 'No protection days remaining - toggle is disabled, skipping'
+            )
+            return
+        }
+
+        const resolved = this.resolveActionId()
+        if (!resolved) {
+            this.bot.logger.warn(
+                this.bot.isMobile,
+                'ENABLE-STREAK-PROTECTION',
+                `Skipping: protection is off but the streak-protection action id was not discovered in bundle (looked for [${STREAK_PROTECTION_ACTION_NAMES.join(', ')}] + any "*streak*protect*" key)`
             )
             return
         }
