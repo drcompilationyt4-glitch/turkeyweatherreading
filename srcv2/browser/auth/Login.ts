@@ -396,9 +396,13 @@ export class Login {
     }
 
     private async clickInterruptButton(page: Page): Promise<string | null> {
-        const skip = /^\s*(skip( for now)?|cancel|not now|no thanks|maybe later|remind me later|close)\s*$/i
-        const proceed = /^\s*(next|continue|accept|i accept|agree|i agree|yes|ok|got it|done)\s*$/i
+        // Known Microsoft interrupt buttons first, e.g. account.live.com/proofs/remind ("Is your security
+        // info still accurate?") whose answer is "Looks good!" - which the name patterns used to miss
+        const knownIds = ['#iLooksGood', '#iRemindMeLater', '#iShowSkip', '#iCancel', '#iNext']
+        const skip = /^\s*(skip( for now)?|cancel|not now|no thanks|maybe later|remind me later|close)\s*[!.]?\s*$/i
+        const proceed = /^\s*(next|continue|accept|i accept|agree|i agree|yes|ok|got it|done|looks good)\s*[!.]?\s*$/i
         const candidates = [
+            ...knownIds.map(id => page.locator(id)),
             page.getByRole('button', { name: skip }),
             page.getByRole('link', { name: skip }),
             page.getByRole('button', { name: proceed })
