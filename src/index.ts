@@ -920,6 +920,10 @@ export class MicrosoftRewardsBot {
                     if (appAvailable && this.config.workers.doReadToEarn) await this.activities.doReadToEarn()
                     if (this.config.workers.doPunchCards) await this.punchcardManager.runMobile(data)
 
+                    // Claim while the mobile browser is still open: the claim action id is often not
+                    // discoverable, and the dashboard "Ready to claim" button then needs a live page
+                    if (this.config.workers.doClaimBonusPoints) await this.workers.doClaimBonusPoints()
+
                     const plan = await this.searchManager.getSearchPoints()
                     const doMobileSearch = plan.doMobile
                     const doDesktopSearch = plan.doDesktop

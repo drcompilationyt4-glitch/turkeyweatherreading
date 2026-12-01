@@ -43,6 +43,13 @@ export class ClaimBonusPoints extends Workers {
             return
         }
 
+        // No "Ready to claim" amount on the dashboard (it drops out once claimed), no browser for the
+        // button and no claim action: nothing this pass can do
+        if (claimableBefore === null && !page && !this.resolveActionId()) {
+            this.bot.logger.info(this.bot.isMobile, 'CLAIM-BONUS-POINTS', 'Nothing to claim | no ready-to-claim amount shown')
+            return
+        }
+
         const oldBalance = await this.bot.browser.func.getCurrentPoints().catch(() => this.bot.userData.currentPoints)
         this.bot.logger.info(
             this.bot.isMobile,

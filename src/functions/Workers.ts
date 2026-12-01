@@ -184,7 +184,8 @@ export class Workers {
         }
 
         const apiById = new Map(
-            (data.dashboard.punchCards ?? [])
+            // The desktop dashboard API sometimes answers without a `dashboard` object
+            (data?.dashboard?.punchCards ?? [])
                 .filter(c => c.parentPromotion?.offerId)
                 .map(c => [c.parentPromotion.offerId, c] as const)
         )
