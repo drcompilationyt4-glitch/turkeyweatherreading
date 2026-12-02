@@ -38,21 +38,42 @@ export default class BrowserFunc {
             delete fingerprintHeaders['Cookie']
             delete fingerprintHeaders['cookie']
 
-            const response = await this.bot.http.request<DashboardData>({
-                url: URLs.rewards.userInfoApi,
-                method: 'GET',
-                headers: {
-                    ...fingerprintHeaders,
-                    Cookie: this.buildCookieHeader(this.getCachedCookies(cookies, URLs.rewards.userInfoApi)),
-                    Referer: URLs.rewards.referer,
-                    Origin: URLs.rewards.origin
+            // Right after a login interrupt (e.g. "Is your security info still accurate?") the API can
+            // answer before the session is settled, without its `dashboard` object. Refresh and retry.
+            const attempts = 3
+            for (let attempt = 1; attempt <= attempts; attempt++) {
+                const response = await this.bot.http.request<DashboardData>({
+                    url: URLs.rewards.userInfoApi,
+                    method: 'GET',
+                    headers: {
+                        ...fingerprintHeaders,
+                        Cookie: this.buildCookieHeader(this.getCachedCookies(cookies, URLs.rewards.userInfoApi)),
+                        Referer: URLs.rewards.referer,
+                        Origin: URLs.rewards.origin
+                    }
+                })
+
+                await this.applyResponseCookies(URLs.rewards.userInfoApi, response.headers['set-cookie'])
+
+                if (response.data?.dashboard) return response.data
+                if (attempt === attempts) break
+
+                this.bot.logger.warn(
+                    this.bot.isMobile,
+                    'GET-DASHBOARD-DATA',
+                    `Dashboard API answered without dashboard data (status=${response.status}) - refreshing the session and retrying ${attempt}/${attempts - 1}`
+                )
+                await this.bot.utils.wait(5000 * attempt)
+
+                const page = this.getActivePage()
+                if (page) {
+                    await page.goto(URLs.rewards.origin, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {})
+                    await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {})
+                    await this.syncActiveCookies(page, 'DASHBOARD-DATA')
                 }
-            })
+            }
 
-            await this.applyResponseCookies(URLs.rewards.userInfoApi, response.headers['set-cookie'])
-
-            if (response.data) return response.data
-            throw new Error('Dashboard data missing from API response')
+            throw new Error('Dashboard data missing from API response (session not ready after retries)')
         } catch (error) {
             throw this.bot.logger.error(
                 this.bot.isMobile,
