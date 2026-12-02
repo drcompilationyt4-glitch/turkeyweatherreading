@@ -1,4 +1,5 @@
 import type { Page } from 'patchright'
+import { cleanQueryList, isPlausibleSearchQuery } from '../../../util/QueryFilter'
 import { randomInt } from 'crypto'
 import { hostname } from 'os'
 import axios, { AxiosRequestConfig } from 'axios'
@@ -137,7 +138,7 @@ export class Search extends Workers {
                     this.getRunSeed()
                 )
                 if (aiQueries && aiQueries.length > 0) {
-                    queries = aiQueries.map(q => q.topic)
+                    queries = aiQueries.map(q => q.topic).filter(isPlausibleSearchQuery)
                     this.bot.logger.info(isMobile, 'SEARCH-BING', `AI query generation succeeded | count=${queries.length}`)
                 }
             } catch (aiError) {
@@ -938,7 +939,7 @@ export class Search extends Workers {
             try {
                 this.bot.logger.debug(mobile, 'SEARCH-LLM', `Trying selected model ${selectedModel.name}`)
                 const content = await sendOnce(key, selectedModel.name, selectedModel.supportsReasoning)
-                const normalized = tryNormalizeWithFallbacks(content)
+                const normalized = cleanQueryList(tryNormalizeWithFallbacks(content), desiredCount)
                 if (normalized.length > 0) return normalized
             } catch (err) {
                 lastErr = err
@@ -955,7 +956,7 @@ export class Search extends Workers {
                 try {
                     this.bot.logger.debug(mobile, 'SEARCH-LLM', `Trying alternative model ${model.name}`)
                     const content = await sendOnce(key, model.name, model.supportsReasoning)
-                    const normalized = tryNormalizeWithFallbacks(content)
+                    const normalized = cleanQueryList(tryNormalizeWithFallbacks(content), desiredCount)
                     if (normalized.length > 0) return normalized
                 } catch (err) {
                     lastErr = err

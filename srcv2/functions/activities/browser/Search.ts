@@ -1,4 +1,5 @@
 import type { Page } from 'patchright'
+import { cleanQueryList } from '../../../util/QueryFilter'
 import { randomBytes, randomInt } from 'crypto'
 import { hostname } from 'os'
 import axios, { AxiosRequestConfig } from 'axios'
@@ -1158,7 +1159,7 @@ export class Search extends Workers {
             try {
                 this.bot.logger.debug(mobile, 'SEARCH-LLM', `Trying selected model ${selectedModel.name}`)
                 const content = await sendOnce(key, selectedModel.name, selectedModel.supportsReasoning)
-                const normalized = tryNormalizeWithFallbacks(content)
+                const normalized = cleanQueryList(tryNormalizeWithFallbacks(content), desiredCount)
                 if (normalized.length > 0) return normalized
             } catch (err) {
                 lastErr = err
@@ -1175,7 +1176,7 @@ export class Search extends Workers {
                 try {
                     this.bot.logger.debug(mobile, 'SEARCH-LLM', `Trying alternative model ${model.name}`)
                     const content = await sendOnce(key, model.name, model.supportsReasoning)
-                    const normalized = tryNormalizeWithFallbacks(content)
+                    const normalized = cleanQueryList(tryNormalizeWithFallbacks(content), desiredCount)
                     if (normalized.length > 0) return normalized
                 } catch (err) {
                     lastErr = err
