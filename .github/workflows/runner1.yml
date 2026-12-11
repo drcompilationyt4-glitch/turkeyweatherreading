@@ -2,7 +2,9 @@ name: "runner1"
 
 on:
   schedule:
-    - cron: '0 12 * * *'
+    # Several tries ~6-11 AM Toronto; GitHub often starts scheduled runs hours late, and the gate job
+    # below only lets one run per day through, inside the 7 AM-12 PM Toronto window.
+    - cron: '23 11-16 * * *'
   workflow_dispatch:
     inputs:
       simulate_schedule:
@@ -10,8 +12,56 @@ on:
         required: false
         default: 'false'
 
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: Only run 7 AM-12 PM Toronto, once per day
+        id: decide
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOW_START_HOUR: '7'
+          WINDOW_END_HOUR: '12'
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "Manual run - no time check."
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          HOUR=$(TZ='America/Toronto' date +%-H)
+          TODAY=$(TZ='America/Toronto' date +%F)
+          echo "Toronto time: $(TZ='America/Toronto' date '+%F %H:%M')"
+          if [ "$HOUR" -lt "$WINDOW_START_HOUR" ] || [ "$HOUR" -ge "$WINDOW_END_HOUR" ]; then
+            echo "Outside ${WINDOW_START_HOUR}:00-${WINDOW_END_HOUR}:00 Toronto - skipping this trigger."
+            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Skip when an earlier run today already ran the bot (finished or still going)
+          DAY_START=$(date -u -d "@$(TZ='America/Toronto' date -d "$TODAY 00:00" +%s)" +%Y-%m-%dT%H:%M:%SZ)
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/runner1.yml/runs?per_page=30&created=>=$DAY_START" \
+                        --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id"); do
+            STATE=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+                      --jq '.jobs[] | select(.name == "run-rewards") | "\(.status)/\(.conclusion)"')
+            case "$STATE" in
+              in_progress/*|queued/*|completed/success)
+                echo "Run $id already ran the bot today ($STATE) - skipping."
+                echo "run=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            esac
+          done
+          echo "No run yet today - continuing."
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
   run-rewards:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
@@ -19,7 +69,6 @@ jobs:
       SIMULATE_SCHEDULE: ${{ github.event.inputs.simulate_schedule || 'false' }}
       JOB_INDEX: '0'
       GROUP_SIZES: '3,2,2'
-      TARGET_HOUR_TORONTO: '9'
       MAX_JITTER_SECONDS: '1500'
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       OPENROUTER_API_KEY_2: ${{ secrets.OPENROUTER_API_KEY_2 }}
@@ -108,23 +157,6 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
           cache-dependency-path: package-lock.json
-
-      - name: Decide whether this scheduled run should continue (Toronto gate)
-        shell: bash
-        run: |
-          set -euo pipefail
-          EVENT_NAME="${GITHUB_EVENT_NAME:-}"
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${SIMULATE_SCHEDULE:-}" != "true" ]; then
-            echo "Manual run requested (no hour check)."
-          else
-            LOCAL_HOUR=$(TZ='America/Toronto' date +%H | sed 's/^0//')
-            echo "Toronto local hour: ${LOCAL_HOUR}"
-            if [ "$LOCAL_HOUR" -ne "${TARGET_HOUR_TORONTO}" ]; then
-              echo "Local hour is not ${TARGET_HOUR_TORONTO} — exiting."
-              exit 0
-            fi
-            echo "Local hour matches target (${TARGET_HOUR_TORONTO}) — continuing."
-          fi
 
       - name: Compute random jitter (0..MAX_JITTER_SECONDS)
         shell: bash

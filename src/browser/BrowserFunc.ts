@@ -75,11 +75,10 @@ export default class BrowserFunc {
 
             throw new Error('Dashboard data missing from API response (session not ready after retries)')
         } catch (error) {
-            throw this.bot.logger.error(
-                this.bot.isMobile,
-                'GET-DASHBOARD-DATA',
-                `Failed to get dashboard data: ${error instanceof Error ? error.message : String(error)}`
-            )
+            // logger.error returns nothing - throw a real Error so callers see the reason, not "undefined"
+            const message = `Failed to get dashboard data: ${error instanceof Error ? error.message : String(error)}`
+            this.bot.logger.error(this.bot.isMobile, 'GET-DASHBOARD-DATA', message)
+            throw new Error(message)
         }
     }
 

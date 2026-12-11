@@ -31,6 +31,7 @@ import { PunchcardManager } from './functions/PunchcardManager'
 
 import type { Account } from './interface/Account'
 import HttpClient from './util/Http'
+import { isProxyUp } from './util/ProxyHealth'
 import AxiosClient from './util/Axios'
 import { sendDiscord, flushDiscordQueue } from './logging/Discord'
 import { TotpSetup } from './functions/TotpSetup'
@@ -414,6 +415,101 @@ export class MicrosoftRewardsBot {
                 await this.waitBeforeNextAccount(account.email)
             }
 
+            if (!(await this.waitForProxy(account, runStartTime))) {
+                accountStats.push({
+                    email: account.email,
+                    initialPoints: 0,
+                    finalPoints: 0,
+                    collectedPoints: 0,
+                    duration: 0,
+                    success: false,
+                    error: 'Proxy unreachable'
+                })
+                continue
+            }
+
+            let stats = await this.runAccount(account)
+            if (!stats.success) {
+                if (await isProxyUp(account.proxy)) {
+                    await this.runLegacyFallback(account, stats.error ?? 'flow-failed')
+                } else {
+                    // The failure came from the proxy dropping - the legacy build would fail the same way
+                    this.logger.warn(
+                        'main',
+                        'PROXY-CHECK',
+                        `${account.email} failed while the proxy was down - waiting for it instead of the legacy retry`
+                    )
+                    if (await this.waitForProxy(account, runStartTime)) {
+                        this.logger.info('main', 'PROXY-CHECK', `Proxy is back - retrying ${account.email}`)
+                        stats = await this.runAccount(account)
+                    }
+                }
+            }
+            accountStats.push(stats)
+        }
+
+        if (this.config.clusters <= 1 && cluster.isPrimary) {
+            const totalCollectedPoints = accountStats.reduce((sum, s) => sum + s.collectedPoints, 0)
+            const totalInitialPoints = accountStats.reduce((sum, s) => sum + s.initialPoints, 0)
+            const totalFinalPoints = accountStats.reduce((sum, s) => sum + s.finalPoints, 0)
+            const totalDurationMinutes = ((Date.now() - runStartTime) / 1000 / 60).toFixed(1)
+
+            this.logger.info(
+                'main',
+                'RUN-END',
+                `Completed all accounts | accountsProcessed=${accountStats.length} | pointsGained=${totalCollectedPoints} | previousBalance=${totalInitialPoints} | currentBalance=${totalFinalPoints} | runtimeMinutes=${totalDurationMinutes}`,
+                'green'
+            )
+
+            await flushAllWebhooks()
+            process.exit(0)
+        }
+
+        return accountStats
+    }
+
+    /**
+     * Waits for the account proxy to answer. The proxy server is switched off at night, so instead of
+     * burning logins (and the 1-2h legacy retry) on a dead tunnel, poll every 5 minutes while the run
+     * still has at least an hour left for the account. MR_RUN_BUDGET_MINUTES (default 300) is how long
+     * this process may run before the job's 6h limit (setup + up to 40 min jitter run first).
+     */
+    private async waitForProxy(account: Account, runStartTime: number): Promise<boolean> {
+        if (await isProxyUp(account.proxy)) return true
+
+        const budgetMinutes = Number(process.env.MR_RUN_BUDGET_MINUTES) || 300
+        const deadline = runStartTime + budgetMinutes * 60_000 - 60 * 60_000
+        const pollMs = 5 * 60_000
+        const waitStart = Date.now()
+
+        if (Date.now() + pollMs > deadline) {
+            this.logger.error('main', 'PROXY-CHECK', `Proxy unreachable and no time left in this run - skipping ${account.email}`)
+            return false
+        }
+
+        this.logger.warn(
+            'main',
+            'PROXY-CHECK',
+            `Proxy unreachable (server off?) - waiting up to ${((deadline - Date.now()) / 60_000).toFixed(0)} minutes for it before ${account.email}`
+        )
+        while (Date.now() + pollMs <= deadline) {
+            await this.utils.wait(pollMs)
+            if (await isProxyUp(account.proxy)) {
+                this.logger.info(
+                    'main',
+                    'PROXY-CHECK',
+                    `Proxy is reachable again after ${((Date.now() - waitStart) / 60_000).toFixed(0)} minutes`
+                )
+                return true
+            }
+        }
+
+        this.logger.error('main', 'PROXY-CHECK', `Proxy still unreachable - giving up on ${account.email} for this run`)
+        return false
+    }
+
+    private async runAccount(account: Account): Promise<AccountStats> {
+        {
             const accountStartTime = Date.now()
             const accountEmail = account.email
             this.userData.userName = this.utils.getEmailUsername(accountEmail)
@@ -457,33 +553,30 @@ export class MicrosoftRewardsBot {
                     const accountInitialPoints = result.initialPoints ?? 0
                     const accountFinalPoints = accountInitialPoints + collectedPoints
 
-                    accountStats.push({
-                        email: accountEmail,
-                        initialPoints: accountInitialPoints,
-                        finalPoints: accountFinalPoints,
-                        collectedPoints: collectedPoints,
-                        duration: parseFloat(durationSeconds),
-                        success: true
-                    })
-
                     this.logger.info(
                         'main',
                         'ACCOUNT-END',
                         `Completed account: ${accountEmail} | pointsGained=${collectedPoints} | previousBalance=${accountInitialPoints} | currentBalance=${accountFinalPoints} | durationSeconds=${durationSeconds}`,
                         'green'
                     )
-                } else {
-                    accountStats.push({
+                    return {
                         email: accountEmail,
-                        initialPoints: 0,
-                        finalPoints: 0,
-                        collectedPoints: 0,
+                        initialPoints: accountInitialPoints,
+                        finalPoints: accountFinalPoints,
+                        collectedPoints: collectedPoints,
                         duration: parseFloat(durationSeconds),
-                        success: false,
-                        error: 'Flow failed'
-                    })
+                        success: true
+                    }
+                }
 
-                    await this.runLegacyFallback(account, 'flow-failed')
+                return {
+                    email: accountEmail,
+                    initialPoints: 0,
+                    finalPoints: 0,
+                    collectedPoints: 0,
+                    duration: parseFloat(durationSeconds),
+                    success: false,
+                    error: 'flow-failed'
                 }
             } catch (error) {
                 const durationSeconds = ((Date.now() - accountStartTime) / 1000).toFixed(1)
@@ -492,39 +585,17 @@ export class MicrosoftRewardsBot {
                     'ACCOUNT-ERROR',
                     `${accountEmail}: ${error instanceof Error ? error.message : String(error)}`
                 )
-
-                accountStats.push({
+                return {
                     email: accountEmail,
                     initialPoints: 0,
                     finalPoints: 0,
                     collectedPoints: 0,
                     duration: parseFloat(durationSeconds),
                     success: false,
-                    error: error instanceof Error ? error.message : String(error)
-                })
-
-                await this.runLegacyFallback(account, 'account-error')
+                    error: 'account-error'
+                }
             }
         }
-
-        if (this.config.clusters <= 1 && cluster.isPrimary) {
-            const totalCollectedPoints = accountStats.reduce((sum, s) => sum + s.collectedPoints, 0)
-            const totalInitialPoints = accountStats.reduce((sum, s) => sum + s.initialPoints, 0)
-            const totalFinalPoints = accountStats.reduce((sum, s) => sum + s.finalPoints, 0)
-            const totalDurationMinutes = ((Date.now() - runStartTime) / 1000 / 60).toFixed(1)
-
-            this.logger.info(
-                'main',
-                'RUN-END',
-                `Completed all accounts | accountsProcessed=${accountStats.length} | pointsGained=${totalCollectedPoints} | previousBalance=${totalInitialPoints} | currentBalance=${totalFinalPoints} | runtimeMinutes=${totalDurationMinutes}`,
-                'green'
-            )
-
-            await flushAllWebhooks()
-            process.exit(0)
-        }
-
-        return accountStats
     }
 
     private async waitBeforeNextAccount(nextEmail?: string): Promise<void> {
@@ -724,6 +795,54 @@ export class MicrosoftRewardsBot {
         }
 
         this.logger.info('main', 'TOTP-SETUP', `Done:\n${results.join('\n') || 'nothing to do'}`)
+    }
+
+    // One-off mode (-login-check): logs in and loads the Rewards dashboard data, then closes.
+    // No activities, searches or claims. MR_ONLY=<email> restricts it to one account.
+    async loginCheck(): Promise<void> {
+        const only = process.env.MR_ONLY?.toLowerCase()
+        const targets = this.accounts.filter(a => !only || a.email.toLowerCase().startsWith(only))
+        const noProxy = process.argv.includes('--no-proxy')
+        const results: string[] = []
+
+        for (const account of targets) {
+            if (noProxy) account.proxy = { proxyAxios: false, url: '', port: 0, username: '', password: '' }
+            this.userData.userName = this.utils.getEmailUsername(account.email)
+            this.userData.timezoneOffset = String(new Date().getTimezoneOffset())
+            const cachedRegion =
+                account.geoLocale === 'auto' ? loadResolvedRegion(this.config.sessionPath, account.email) : undefined
+            this.accountLocale = resolveAccountLocale(account, cachedRegion)
+            this.userData.langCode = this.accountLocale.language
+            this.userData.geoLocale = this.accountLocale.country ?? 'US'
+            this.http = new HttpClient(account.proxy, { 'Accept-Language': this.accountLocale.acceptLanguage })
+            this.axios = new AxiosClient(account.proxy)
+            this.browser.func.resetHttpJars()
+            this.accessToken = ''
+
+            await executionContext.run({ isMobile: true, account }, async () => {
+                let session: BrowserSession | null = null
+                let outcome = 'FAILED'
+                try {
+                    session = await this.browserFactory.createBrowser(account)
+                    this.mainMobilePage = await session.context.newPage()
+                    await this.login.login(this.mainMobilePage, account)
+                    await this.browser.func.checkpointActiveSession('LOGIN-CHECKPOINT')
+
+                    const data = await this.browser.func.getDashboardData()
+                    const country = data.dashboard?.userProfile?.attributes?.country ?? 'missing'
+                    const points = data.dashboard?.userStatus?.availablePoints ?? 'missing'
+                    outcome = `OK | dashboard loaded | country=${country} | availablePoints=${points}`
+                } catch (error) {
+                    outcome = `FAILED | ${error instanceof Error ? error.message : String(error)}`
+                } finally {
+                    if (session) await this.browser.func.closeBrowser(session.context, account.email).catch(() => {})
+                }
+                this.logger.info('main', 'LOGIN-CHECK', outcome)
+                results.push(outcome)
+            })
+        }
+
+        this.logger.info('main', 'LOGIN-CHECK', `Done | ${results.length} account(s) checked`)
     }
 
     async Main(account: Account): Promise<{ initialPoints: number; collectedPoints: number }> {
@@ -1085,6 +1204,8 @@ async function main(): Promise<void> {
         await rewardsBot.initialize()
         if (process.argv.includes('-setup-totp')) {
             await rewardsBot.setupTotp(process.argv.includes('-dry'))
+        } else if (process.argv.includes('-login-check')) {
+            await rewardsBot.loginCheck()
         } else {
             await rewardsBot.run()
         }
