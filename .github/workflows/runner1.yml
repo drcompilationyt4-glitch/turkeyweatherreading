@@ -2,9 +2,10 @@ name: "runner1"
 
 on:
   schedule:
-    # Several tries ~6-11 AM Toronto; GitHub often starts scheduled runs hours late, and the gate job
-    # below only lets one run per day through, inside the 7 AM-12 PM Toronto window.
-    - cron: '23 11-16 * * *'
+    # GitHub starts scheduled runs anywhere from 3 to 18 hours late, so there are two groups of tries.
+    # The gate job below waits for 7 AM Toronto when a run starts early, and lets one run per day through.
+    - cron: '37 9-11 * * *' # ~4:30-6:50 AM Toronto
+    - cron: '23 16-19 * * *' # day before, for when GitHub is 15+ hours late
   workflow_dispatch:
     inputs:
       simulate_schedule:
@@ -19,18 +20,20 @@ concurrency:
 jobs:
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     permissions:
       actions: read
     outputs:
       run: ${{ steps.decide.outputs.run }}
     steps:
-      - name: Only run 7 AM-12 PM Toronto, once per day
+      - name: Wait for 7 AM Toronto if early, then allow one run per day until 6 PM
         id: decide
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           WINDOW_START_HOUR: '7'
-          WINDOW_END_HOUR: '12'
+          WINDOW_END_HOUR: '18'
+          MAX_WAIT_MINUTES: '350' # a GitHub job can last 6 hours at most
         run: |
           set -euo pipefail
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
@@ -40,18 +43,28 @@ jobs:
           HOUR=$(TZ='America/Toronto' date +%-H)
           TODAY=$(TZ='America/Toronto' date +%F)
           echo "Toronto time: $(TZ='America/Toronto' date '+%F %H:%M')"
-          if [ "$HOUR" -lt "$WINDOW_START_HOUR" ] || [ "$HOUR" -ge "$WINDOW_END_HOUR" ]; then
+          if [ "$HOUR" -lt "$WINDOW_START_HOUR" ]; then
+            WAIT=$(( $(TZ='America/Toronto' date -d "$TODAY $WINDOW_START_HOUR:00" +%s) - $(date +%s) ))
+            if [ "$WAIT" -gt $(( MAX_WAIT_MINUTES * 60 )) ]; then
+              echo "Too early to wait for ${WINDOW_START_HOUR}:00 Toronto - skipping this trigger."
+              echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            if [ "$WAIT" -gt 0 ]; then
+              echo "Early - waiting $(( WAIT / 60 )) minutes for ${WINDOW_START_HOUR}:00 Toronto."
+              sleep "$WAIT"
+            fi
+          elif [ "$HOUR" -ge "$WINDOW_END_HOUR" ]; then
             echo "Outside ${WINDOW_START_HOUR}:00-${WINDOW_END_HOUR}:00 Toronto - skipping this trigger."
             echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          # Skip when an earlier run today already ran the bot (finished or still going)
+          # Skip when an earlier run today already ran the bot (finished, cut off or still going)
           DAY_START=$(date -u -d "@$(TZ='America/Toronto' date -d "$TODAY 00:00" +%s)" +%Y-%m-%dT%H:%M:%SZ)
           for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/runner1.yml/runs?per_page=30&created=>=$DAY_START" \
                         --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id"); do
             STATE=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
-                      --jq '.jobs[] | select(.name == "run-rewards") | "\(.status)/\(.conclusion)"')
+                      --jq '.jobs[] | select(.name == "run-rewards") | "\(.status)/\(.conclusion)/" + (if any(.steps[]?; (.name | startswith("Run the built script")) and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "cancelled")) then "bot-ran" else "bot-not-run" end)')
             case "$STATE" in
-              in_progress/*|queued/*|completed/success)
+              in_progress/*|queued/*|*/bot-ran)
                 echo "Run $id already ran the bot today ($STATE) - skipping."
                 echo "run=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
             esac
