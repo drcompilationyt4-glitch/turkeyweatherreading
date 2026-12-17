@@ -72,8 +72,8 @@ jobs:
           echo "No run yet today - continuing."
           echo "run=true" >> "$GITHUB_OUTPUT"
 
-  # Adds .keepalive on one daily run and deletes it on the next, so the repo always has a recent commit.
   # GitHub turns off scheduled runs in public repos that have had no activity for 60 days.
+  # When the last commit is 25-40 days old (picked at random per commit), this adds or deletes .keepalive.
   keepalive:
     needs: gate
     if: needs.gate.outputs.run == 'true'
@@ -86,10 +86,19 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: main
-      - name: Add or delete .keepalive and push
+      - name: Add or delete .keepalive and push, about once a month
         shell: bash
         run: |
           set -euo pipefail
+          LAST=$(git log -1 --format=%ct)
+          AGE_DAYS=$(( ( $(date +%s) - LAST ) / 86400 ))
+          # Random 25-40 days, fixed for each last commit so it doesn't change from day to day
+          LIMIT=$(( 25 + 0x$(git rev-parse HEAD | cut -c1-6) % 16 ))
+          echo "Last commit is $AGE_DAYS days old; commit after $LIMIT days."
+          if [ "$AGE_DAYS" -lt "$LIMIT" ]; then
+            echo "Not needed yet."
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ -f .keepalive ]; then
