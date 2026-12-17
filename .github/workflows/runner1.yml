@@ -72,6 +72,38 @@ jobs:
           echo "No run yet today - continuing."
           echo "run=true" >> "$GITHUB_OUTPUT"
 
+  # Adds .keepalive on one daily run and deletes it on the next, so the repo always has a recent commit.
+  # GitHub turns off scheduled runs in public repos that have had no activity for 60 days.
+  keepalive:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Add or delete .keepalive and push
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f .keepalive ]; then
+            git rm -q .keepalive
+            MSG="Delete keepalive file"
+          else
+            date -u +%F > .keepalive
+            git add .keepalive
+            MSG="Add keepalive file"
+          fi
+          git commit -q -m "$MSG"
+          git push -q origin HEAD:main
+          echo "$MSG - pushed."
+
   run-rewards:
     needs: gate
     if: needs.gate.outputs.run == 'true'
